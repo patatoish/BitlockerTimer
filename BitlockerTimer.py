@@ -7,6 +7,7 @@ import json
 import locale
 import re
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -109,8 +110,15 @@ _ERR_DENY = (
 )
 
 
+def app_dir() -> Path:
+    # PyInstaller onefile: config must live next to the .exe, not in the temp extract dir
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def config_path() -> Path:
-    return Path(__file__).resolve().parent / CONFIG_NAME
+    return app_dir() / CONFIG_NAME
 
 
 def load_config() -> dict[str, Any]:
@@ -581,7 +589,7 @@ class BitlockerTimerApp:
 
 
 def main() -> None:
-    here = Path(__file__).resolve().parent
+    here = app_dir()
     example = here / EXAMPLE_CONFIG
     if not config_path().is_file() and example.is_file():
         try:
