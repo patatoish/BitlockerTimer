@@ -5,6 +5,7 @@ Right-click the bar for Settings and Exit.
 from __future__ import annotations
 
 import json
+import locale
 import re
 import subprocess
 import threading
@@ -49,6 +50,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_inverse": "Decrypt / wait (inverse %)",
         "mode_direct": "Encryption (direct %)",
         "exit_done": "Exit when complete",
+        "need_admin": "Open PowerShell as admin",
+        "bde_failed": "manage-bde error — see console",
     },
     "tr": {
         "starting": "Başlatılıyor…",
@@ -68,13 +71,22 @@ STRINGS: dict[str, dict[str, str]] = {
         "mode_inverse": "Şifre çöz / bekle (ters %)",
         "mode_direct": "Şifreleme (doğrudan %)",
         "exit_done": "Bitince çık",
+        "need_admin": "PowerShell'ı yönetici açın",
+        "bde_failed": "manage-bde hatası",
     },
 }
 
-# English + common localized `manage-bde -status` percentage labels
+# Localized `manage-bde -status` percentage lines (add more as needed)
 PCT_PATTERN = re.compile(
-    r"(?:Percentage Encrypted|Şifrelenme yüzdesi)\s*:\s*([\d,.]+)\s*%?",
+    r"(?:Percentage Encrypted|Percent Encrypted|Şifrelenme yüzdesi|"
+    r"Prozent verschlüsselt|Verschlüsselungsgrad|Pourcentage chiffr[ée]|"
+    r"Porcentaje cifrado|Percentage versleuteld)\s*:\s*([\d,.]+)\s*%?",
     re.IGNORECASE,
+)
+
+# Any line that looks like a labeled percentage (fallback for other languages)
+PCT_FALLBACK = re.compile(
+    r"(?m)^\s*.+?\s*:\s*([\d,.]+)\s*%",
 )
 
 
@@ -109,23 +121,73 @@ def t(cfg: dict[str, Any], key: str, **fmt: Any) -> str:
     return s.format(**fmt) if fmt else s
 
 
-def run_manage_bde_status(drive: str) -> str | None:
+def _decode_console_output(raw: bytes) -> str:
+    """Windows often emits OEM or ANSI code pages, not UTF-8."""
+    preferred = locale.getpreferredencoding(False) or ""
+    for enc in (
+        "utf-8",
+        preferred,
+        "cp1252",
+        "cp850",
+        "mbcs",
+    ):
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _is_access_denied(output: str) -> bool:
+    u = output.casefold()
+    # Localized CLI tools sometimes keep "ERROR:" in English; body may be localized.
+    if any(
+        n in u
+        for n in (
+            "administrative rights",
+            "administrator rights",
+            "administrative privileges",
+            "elevated command",
+            "zugriff verweigert",
+            "administratorrechten",
+            "accès refusé",
+            "droits d'administrateur",
+        )
+    ):
+        return True
+    if not re.search(r"(?:error|hata|fehler)\s*:", u):
+        return False
+    return any(
+        n in u
+        for n in (
+            "denied",
+            "administrator",
+            "administrative",
+            "verweigert",
+            "refusé",
+            "reddedildi",
+            "erişim",
+            "yönetici",
+        )
+    )
+
+
+def run_manage_bde_status(drive: str) -> tuple[str | None, int]:
+    """Returns (combined stdout+stderr text, return code). Text is None on spawn/timeout failure."""
     letter = (drive or "C").strip().rstrip(":").upper()[:1] or "C"
     target = f"{letter}:"
     try:
         proc = subprocess.run(
             ["manage-bde", "-status", target],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=60,
         )
-        if proc.returncode != 0 and not (proc.stdout or "").strip():
-            return None
-        return proc.stdout or ""
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return None, -1
+    raw = (proc.stdout or b"") + b"\n" + (proc.stderr or b"")
+    return _decode_console_output(raw), int(proc.returncode)
 
 
 def parse_bitlocker(output: str | None, progress_mode: str) -> float | None:
@@ -145,7 +207,26 @@ def parse_bitlocker(output: str | None, progress_mode: str) -> float | None:
 
     m = PCT_PATTERN.search(output)
     if not m:
-        return None
+        # Prefer lines that mention encryption-ish words to avoid picking wrong percentages
+        for line in output.splitlines():
+            if "%" not in line:
+                continue
+            if not re.search(
+                r"encrypt|şifre|chiffr|cifr|verschlüsselt|versleutel",
+                line,
+                re.I,
+            ):
+                continue
+            fm = re.search(r"([\d,.]+)\s*%", line)
+            if fm:
+                m = fm
+                break
+        else:
+            # Last resort: first percentage-like label in output
+            fm = PCT_FALLBACK.search(output)
+            if not fm:
+                return None
+            m = fm
     raw = m.group(1).replace(",", ".")
     try:
         encrypted_val = float(raw)
@@ -361,11 +442,25 @@ class BitlockerTimerApp:
             cfg = dict(self.cfg)
             drive = str(cfg.get("drive", "C"))
             mode = str(cfg.get("progress_mode", "inverse"))
-            out = run_manage_bde_status(drive)
-            pct = parse_bitlocker(out, mode)
+            out, code = run_manage_bde_status(drive)
+            msg_key: str | None = None
+            pct: float | None = None
+            if out is None:
+                msg_key = "unavailable"
+            elif _is_access_denied(out):
+                msg_key = "need_admin"
+            else:
+                pct = parse_bitlocker(out, mode)
+                if pct is None:
+                    if code != 0 and re.search(r"ERROR\s*:", out, re.I):
+                        msg_key = "bde_failed"
+                    else:
+                        msg_key = "unavailable"
 
             def ui_update() -> None:
-                if pct is None:
+                if msg_key is not None:
+                    self.label.config(text=t(cfg, msg_key), fg=self.fg)
+                elif pct is None:
                     self.label.config(text=t(cfg, "unavailable"), fg=self.fg)
                 elif pct >= 99.95:
                     self.label.config(text=t(cfg, "complete"), fg=self.accent)

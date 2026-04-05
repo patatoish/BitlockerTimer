@@ -14,10 +14,20 @@ Windows can take a long time to encrypt or decrypt a volume. The GUI does not al
 
 1. Clone or download this folder.
 2. (Optional) Copy `config.example.json` to `config.json` and edit. On first run, the app creates `config.json` from the example if it is missing.
-3. Run:
+3. Start it from **PowerShell with Administrator** rights (needed so `manage-bde` can read status):
 
-```bash
-python BitlockerTimer.py
+**Easiest — self-elevating launcher (UAC prompt):**
+
+```powershell
+cd path\to\BitlockerTimer
+powershell -ExecutionPolicy Bypass -File .\Run-Elevated.ps1
+```
+
+Or open **Windows PowerShell** → **Run as administrator**, then:
+
+```powershell
+cd path\to\BitlockerTimer
+python .\BitlockerTimer.py
 ```
 
 **Right-click** the bar for **Settings** or **Exit**. **Drag** with the left mouse button to move.
@@ -40,7 +50,7 @@ python BitlockerTimer.py
 
 - Windows with BitLocker / `manage-bde` available  
 - Python **3.10+** with tkinter (enable *tcl/tk* in the installer if needed)  
-- Some operations may require running from an **elevated** command prompt depending on policy and volume state
+- Querying status usually requires **Administrator** rights. Use **elevated PowerShell** (not a normal double-click on `python.exe`). If the bar says **Open PowerShell as admin**, close it and use `Run-Elevated.ps1` or **Windows PowerShell → Run as administrator**, then run `python .\BitlockerTimer.py` from this folder.
 
 ## Security note
 
