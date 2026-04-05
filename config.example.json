@@ -1,0 +1,13 @@
+{
+  "drive": "C",
+  "poll_interval_seconds": 10,
+  "always_on_top": true,
+  "opacity": 1.0,
+  "window_width": 260,
+  "window_height": 44,
+  "window_x": 10,
+  "window_y": 10,
+  "language": "en",
+  "progress_mode": "inverse",
+  "exit_when_complete": false
+}
